@@ -216,19 +216,8 @@ async function __lhSyncOne(sheet,rec){
   if(!remote?.id)throw Error('Không ghép được học sinh với Google Sheets: '+local.name);
   const record={...rec,studentId:String(remote.id),studentName:String(remote.name||local.name)};
 
-  // VI_PHAM phải idempotent: không ghi lại bản ghi đã có trên Google Sheets.
-  if(sheet==='VI_PHAM'){
-    try{
-      const rr=await fetch('/api/google?action=get_all&_='+Date.now(),{cache:'no-store',credentials:'same-origin'});
-      const data=await rr.json().catch(()=>null);
-      if(rr.ok&&data?.ok&&Array.isArray(data.VI_PHAM)){
-        const duplicate=data.VI_PHAM.some(x=>__lhViolationKey(x, remote.name||local.name)===__lhViolationKey(record, remote.name||local.name));
-        if(duplicate) return {ok:true,skipped:true,duplicate:true};
-      }
-    }catch(e){
-      // Nếu kiểm tra từ xa thất bại, vẫn cho phép lưu để không chặn giáo viên.
-    }
-  }
+  // VI_PHAM dùng ID ổn định; Apps Script upsert theo ID nên retry không tạo bản ghi trùng.
+  // Không so khớp theo nội dung, vì cùng một loại vi phạm có thể xảy ra nhiều lần trong ngày.
 
   const qs=new URLSearchParams({action:'save_event',payload:JSON.stringify({sheet,record}),tab:sheet,sheet,record:JSON.stringify(record),_:String(Date.now())});
   const r=await fetch('/api/google?'+qs.toString(),{cache:'no-store',credentials:'same-origin'});
@@ -248,6 +237,16 @@ async function __lhSyncMany(sheet,recs){
       catch(e){errors.push((student(row.studentId)?.name||row.studentName||row.studentId)+': '+(e?.message||String(e)))}
     }
     if(errors.length)throw Error('Đồng bộ điểm danh chưa đủ ('+out.length+'/'+rows.length+'). '+errors.slice(0,4).join(' | ')+(errors.length>4?' | và '+(errors.length-4)+' lỗi khác':''));
+    return out;
+  }
+  // VI_PHAM ghi tuần tự: tránh nhiều appendRow chạy đồng thời trên Apps Script.
+  if(sheet==='VI_PHAM'){
+    const errors=[];
+    for(const row of rows){
+      try{out.push(await __lhSyncOne(sheet,row))}
+      catch(e){errors.push((student(row.studentId)?.name||row.studentName||row.studentId)+': '+(e?.message||String(e)))}
+    }
+    if(errors.length)throw Error('Đồng bộ Vi phạm chưa đủ ('+out.length+'/'+rows.length+'). '+errors.slice(0,4).join(' | ')+(errors.length>4?' | và '+(errors.length-4)+' lỗi khác':''));
     return out;
   }
   for(let i=0;i<rows.length;i+=6){
@@ -277,8 +276,45 @@ async function __lhSyncLearningBatch(recs){
  if(!response.ok||!data?.ok||data.saved!==true||data.stored!==true)throw Error(data?.error||'Google Sheets chưa xác nhận lưu bảng Học tập.');
  return data;
 }
+const __LH_VIOLATION_OUTBOX_KEY='LH_VIOLATION_SYNC_OUTBOX_2026_2027';
+function __lhReadViolationOutbox(){
+  try{const rows=JSON.parse(localStorage.getItem(__LH_VIOLATION_OUTBOX_KEY)||'[]');return Array.isArray(rows)?rows.filter(x=>x&&x.id&&x.studentId):[]}catch(_){return[]}
+}
+function __lhWriteViolationOutbox(rows){
+  try{localStorage.setItem(__LH_VIOLATION_OUTBOX_KEY,JSON.stringify(rows))}catch(e){console.warn('[VI_PHAM outbox storage]',e?.message||e)}
+}
+async function __lhSyncViolationOutbox(records){
+  const pending=new Map(__lhReadViolationOutbox().map(x=>[String(x.id),x]));
+  (Array.isArray(records)?records:[]).filter(x=>x&&x.id&&x.studentId).forEach(x=>pending.set(String(x.id),x));
+  __lhWriteViolationOutbox([...pending.values()]);
+  const errors=[];
+  for(const [id,record] of [...pending.entries()]){
+    try{
+      const result=await __lhSyncOne('VI_PHAM',record);
+      if(!result?.ok||!(result.saved===true||result.stored===true||result.success===true))throw Error(result?.error||'Google Sheets chưa xác nhận lưu.');
+      pending.delete(id);
+      __lhWriteViolationOutbox([...pending.values()]);
+    }catch(e){
+      errors.push((student(record.studentId)?.name||record.studentName||record.studentId)+': '+(e?.message||String(e)));
+    }
+  }
+  if(errors.length)throw Error('Đã giữ '+pending.size+' bản ghi Vi phạm trong hàng đợi để tự đồng bộ lại. '+errors.slice(0,3).join(' | '));
+  return{ok:true,count:Array.isArray(records)?records.length:0,pending:pending.size};
+}
+async function __lhFlushViolationOutbox(){
+  const pending=__lhReadViolationOutbox();
+  if(!pending.length)return{ok:true,count:0};
+  try{return await __lhSyncViolationOutbox([])}
+  catch(e){console.warn('[VI_PHAM queued sync]',e?.message||e);return{ok:false,error:e?.message||String(e)}}
+}
 async function __lhSyncNotice(sheet,recs,okText){
-  try{await __lhSyncMany(sheet,recs);toast(okText||'Đã đồng bộ Google Sheets')}catch(e){toast('Đã lưu trên máy giáo viên nhưng chưa đồng bộ Google Sheets: '+(e?.message||e))}
+  if(sheet==='VI_PHAM'){
+    try{await __lhSyncViolationOutbox(recs);toast(okText||'Vi phạm đã đồng bộ Google Sheets')}
+    catch(e){toast('Đã lưu Vi phạm trên máy và giữ hàng đợi tự đồng bộ khi kết nối lại: '+(e?.message||e))}
+    return;
+  }
+  try{await __lhSyncMany(sheet,recs);toast(okText||'Đã đồng bộ Google Sheets')}
+  catch(e){toast('Đã lưu trên máy giáo viên nhưng chưa đồng bộ Google Sheets: '+(e?.message||e))}
 }
 function migrateLegacyProfiles(force=false){let changed=0,matched=0;for(const s of D.students){const old=legacyMap.get(fold(s.name));if(!old)continue;matched++;const need=force||!clean(s.gender)||!clean(s.birthDate);if(need){if(!clean(s.gender))s.gender=old.gender;if(!clean(s.birthDate))s.birthDate=old.birthDate;changed++}}if(changed)write(D);return{matched,changed}}
 let D=read();__lhDedupeLocalViolations();const migration=migrateLegacyProfiles(false);
@@ -304,8 +340,11 @@ async function __lhReconcileExisting(){
     if(total)toast('Đã đồng bộ dữ liệu hồ sơ hiện có lên Google Sheets.');
   }catch(e){console.warn('[canonical reconcile]',e?.message||e)}
 }
-void __lhReconcileExisting();
+const __lhInitialReconcile=__lhReconcileExisting();
+let __lhViolationPullInFlight=false;
 async function __lhPullRemoteViolations(){
+  if(__lhViolationPullInFlight)return;
+  __lhViolationPullInFlight=true;
   try{
     const rr=await fetch('/api/google?action=get_all&_='+Date.now(),{cache:'no-store',credentials:'same-origin'});
     const data=await rr.json().catch(()=>null);
@@ -339,8 +378,10 @@ async function __lhPullRemoteViolations(){
       toast('Đã đồng bộ '+(added+updated)+' bản ghi vi phạm từ dữ liệu dùng chung');
     }
   }catch(e){console.warn('[remote violations]',e?.message||e)}
+  finally{__lhViolationPullInFlight=false}
 }
-void __lhPullRemoteViolations();
+const __lhInitialViolationPull=__lhPullRemoteViolations();
+void Promise.allSettled([__lhInitialReconcile,__lhInitialViolationPull]).then(()=>__lhFlushViolationOutbox());
 let route=(location.hash||'#home').slice(1).split('?')[0]||'home';let params={};
 const TITLES={home:'Trang chủ',students:'Học sinh',profiles:'Hồ sơ học sinh',profile:'Hồ sơ học sinh',attendance:'Điểm danh',violations:'Vi phạm',rewards:'Khen thưởng',learning:'Học tập',progress:'Tiến bộ',comments:'Nhận xét',links:'Link học sinh',millionaire:'Triệu Phú Học Đường',ai:'AI giáo viên',settings:'Cấu hình'};
 function student(id){return D.students.find(s=>s&&s.id===id)}
@@ -661,6 +702,18 @@ document.addEventListener('click',e=>{const a=e.target.closest('[data-action]');
 document.addEventListener('input',e=>{if(e.target.id==='studentFilter')fillStudents();if(e.target.id==='profileFilter'||e.target.id==='profileGender')fillProfiles();if(e.target.id==='globalSearch'){const q=e.target.value;if(route==='students'&&$('studentFilter')){$('studentFilter').value=q;fillStudents()}if(route==='profiles'&&$('profileFilter')){$('profileFilter').value=q;fillProfiles()}}});
 document.addEventListener('change',e=>{if(e.target.id==='attDate')fillAttendance();if(e.target.id==='profileGender')fillProfiles();if(e.target.id==='autoCommentStudent'){navigate('comments',{stage:params.stage||'GK1',student:e.target.value})}});
 window.addEventListener('hashchange',()=>{parseHash();render();closeMobile()});
+let __lhLastViolationRefresh=0;
+function __lhRefreshViolationData(force=false){
+  if(!['violations','home','profiles','profile'].includes(route))return;
+  if(!force&&Date.now()-__lhLastViolationRefresh<5000)return;
+  __lhLastViolationRefresh=Date.now();
+  void __lhPullRemoteViolations().then(()=>__lhFlushViolationOutbox());
+}
+window.addEventListener('hashchange',()=>setTimeout(()=>__lhRefreshViolationData(),0));
+window.addEventListener('focus',()=>__lhRefreshViolationData(true));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)__lhRefreshViolationData(true)});
+window.addEventListener('online',()=>__lhRefreshViolationData(true));
+setInterval(()=>{if(route==='violations'&&!document.hidden)__lhRefreshViolationData(true)},30000);
 $('hamb').addEventListener('click',()=>{$('sidebar').classList.toggle('open');$('overlay').classList.toggle('show')});
 $('overlay').addEventListener('click',closeMobile);
 parseHash();render();
