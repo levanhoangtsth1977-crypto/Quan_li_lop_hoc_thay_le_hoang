@@ -185,9 +185,29 @@ function __lhViolationKey(v, studentName='') {
   return [__lhViolationDateKey(v?.date), fold(name), fold(v?.type), fold(v?.level), fold(v?.note)].join('|');
 }
 function __lhDedupeLocalViolations() {
-  // Không xóa lượt vi phạm theo nội dung giống nhau.
-  // Mỗi lượt có ID riêng; đồng bộ chỉ chống lặp theo ID.
-  return 0;
+  // Chỉ hợp nhất các dòng mang cùng ID; các lượt có ID khác nhau luôn được giữ lại,
+  // kể cả khi cùng ngày, học sinh và nội dung vi phạm.
+  const source=Array.isArray(D?.violations)?D.violations:[];
+  const kept=[],positionById=new Map();
+  let changed=0;
+  for(const raw of source){
+    if(!raw||typeof raw!=='object'){kept.push(raw);continue}
+    const rec={...raw};
+    if(!clean(rec.id)){rec.id=uid();changed++}
+    const id=clean(rec.id),at=positionById.get(id);
+    if(at===undefined){positionById.set(id,kept.length);kept.push(rec);continue}
+    const current=kept[at];
+    // Bổ sung/cập nhật trường có dữ liệu, không ghi đè nội dung tốt bằng ô trống.
+    for(const [key,value] of Object.entries(rec)){
+      if(value!==undefined&&value!==null&&String(value).trim()!=='')current[key]=value;
+    }
+    changed++;
+  }
+  if(changed){
+    D.violations=kept;
+    if(!write(D))console.warn('[VI_PHAM] Không ghi được danh sách sau khi chuẩn hóa ID.');
+  }
+  return changed;
 }
 
 const __LH_REMOTE_SYNC={students:null,at:0};
@@ -347,33 +367,61 @@ async function __lhPullRemoteViolations(){
     const remoteNameById=new Map(remoteStudents.map(s=>[clean(s?.id),clean(s?.name)]).filter(([id,name])=>id&&name));
     const localByName=new Map(D.students.map(s=>[fold(s.name),s.id]));
     const localById=new Set(D.students.map(s=>s.id));
-    const existingIds=new Set(D.violations.map(x=>clean(x?.id)).filter(Boolean));
+    const existingById=new Map();
+    for(const row of D.violations){
+      const id=clean(row?.id);
+      if(id&&!existingById.has(id))existingById.set(id,row);
+    }
     let added=0,updated=0;
     for(const x of data.VI_PHAM){
+      const id=clean(x?.id);
+      // Bản ghi không có ID không thể được định danh an toàn để đồng bộ/xóa.
+      // API chuẩn đã lọc các dòng này; giữ cảnh báo trong log nếu còn gặp.
+      if(!id){console.warn('[VI_PHAM] Bỏ qua dòng Google Sheets không có ID.');continue}
       const remoteStudentId=clean(x?.studentId);
       const remoteStudentName=clean(x?.studentName)||remoteNameById.get(remoteStudentId)||'';
       const localStudentId=localByName.get(fold(remoteStudentName))||(remoteStudentId&&localById.has(remoteStudentId)?remoteStudentId:'');
-      if(!localStudentId) continue;
-      const rec={id:clean(x?.id)||uid(),studentId:localStudentId,studentName:remoteStudentName,date:clean(x?.date)||today(),type:clean(x?.type)||'Ghi nhận',level:clean(x?.level)||'Trung bình',action:clean(x?.action),note:clean(x?.note),status:clean(x?.status)};
-      if(existingIds.has(rec.id)){
-        const cur=D.violations.find(v=>clean(v?.id)===rec.id);
-        if(cur){const before=JSON.stringify(cur);Object.assign(cur,rec);if(JSON.stringify(cur)!==before)updated++;}
-        continue;
+      // Không bỏ bản ghi chỉ vì chưa ghép được học sinh cục bộ.
+      // Lưu studentName/remoteStudentId để bản ghi vẫn xuất hiện trong bảng Vi phạm.
+      const displayStudentId=localStudentId||remoteStudentId||'';
+      const displayStudentName=remoteStudentName||(localStudentId?(student(localStudentId)?.name||''):'');
+      const rec={
+        id,
+        studentId:displayStudentId,
+        studentName:displayStudentName,
+        date:clean(x?.date)||today(),
+        type:clean(x?.type)||'Ghi nhận',
+        level:clean(x?.level)||'Trung bình',
+        action:clean(x?.action),
+        note:clean(x?.note),
+        status:clean(x?.status)
+      };
+      const cur=existingById.get(id);
+      if(cur){
+        const before=JSON.stringify(cur);
+        for(const [key,value] of Object.entries(rec)){
+          if(value!==undefined&&value!==null&&String(value).trim()!=='')cur[key]=value;
+        }
+        if(JSON.stringify(cur)!==before)updated++;
+      }else{
+        D.violations.push(rec);
+        existingById.set(id,rec);
+        added++;
       }
-      D.violations.push(rec);
-      existingIds.add(rec.id); added++;
     }
-    if(added||updated){
-      write(D);
+    // Chỉ dọn lặp cùng ID trong dữ liệu cục bộ; không so khớp/xóa theo nội dung.
+    const normalized=__lhDedupeLocalViolations();
+    if(added||updated)write(D);
+    if(added||updated||normalized){
       if(route==='violations')render();
-      toast('Đã đồng bộ '+(added+updated)+' bản ghi vi phạm từ dữ liệu dùng chung');
+      if(added||updated)toast('Đã đồng bộ '+(added+updated)+' bản ghi vi phạm từ dữ liệu dùng chung');
     }
-    // Đối chiếu ngược các bản ghi đã lưu cục bộ nhưng chưa có trên Sheets.
-    // Chỉ đẩy các bản ghi còn thiếu; giữ nguyên quy tắc chống trùng theo nội dung.
+    // Chỉ gửi ngược các dòng có học sinh cục bộ và ID chưa tồn tại trên Sheets.
+    // Dòng nhập từ xa chưa ghép được học sinh vẫn hiển thị nhưng không bị ghi ngược nhầm.
     const remoteViolationIds=new Set(data.VI_PHAM.map(x=>clean(x?.id)).filter(Boolean));
     const unsyncedLocal=D.violations.filter(x=>{
       const id=clean(x?.id);
-      return !(id&&remoteViolationIds.has(id));
+      return !!id&&!!student(x?.studentId)&&!remoteViolationIds.has(id);
     });
     if(unsyncedLocal.length){
       try{await __lhSyncViolationOutbox(unsyncedLocal)}
@@ -468,7 +516,20 @@ host.innerHTML='<div class="empty">'+esc(e?.message||'Không tải được dữ
 }
 function attendance(){return head('Điểm danh','Ghi nhận theo từng học sinh và từng ngày',`<button class="btn" data-action="attendance-all">Tất cả có mặt</button><button class="btn primary" data-action="attendance-save">Lưu</button>`)+`<style>.attendance-table{overflow-x:auto}.attendance-table .table{min-width:760px}.attendance-table .table th,.attendance-table .table td{white-space:nowrap;vertical-align:middle}.attendance-table .att-name{min-width:220px;white-space:nowrap}.attendance-table select{min-width:125px}.attendance-table input[data-note]{min-width:300px;width:100%}</style><div class="toolbar"><label>Ngày <input id="attDate" type="date" value="${today()}"></label></div><div class="table-wrap attendance-table"><table class="table"><thead><tr><th>STT</th><th>Học sinh</th><th>Trạng thái</th><th>Nội dung / ghi chú</th></tr></thead><tbody id="attRows"></tbody></table></div>`}
 function fillAttendance(){const date=$('attDate').value,map=new Map(D.attendance.filter(x=>x.date===date).map(x=>[x.studentId,x]));$('attRows').innerHTML=D.students.map((s,i)=>{const r=map.get(s.id)||{};return `<tr><td>${i+1}</td><td class="att-name"><b>${esc(s.name)}</b></td><td><select data-att="${s.id}"><option value="present" ${!r.status||r.status==='present'?'selected':''}>Có mặt</option><option value="excused" ${r.status==='excused'?'selected':''}>Có phép</option><option value="absent" ${r.status==='absent'?'selected':''}>Không phép</option></select></td><td><input data-note="${s.id}" value="${esc(r.note||'')}" placeholder="Ghi chú / lý do"></td></tr>`}).join('')}
-function records(type,title,desc,action){const isV=type==='violations';let rows=D[type].slice();rows.reverse();return head(title,desc,`<button class="btn primary" data-action="${action}">+ Ghi mới</button>`)+`<div class="table-wrap"><table class="table"><thead><tr><th>Ngày</th><th>Học sinh</th><th>Nội dung cụ thể</th>${isV?'<th>Mức độ</th>':''}<th>Ghi chú</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${esc(fmtDate(x.date))}</td><td>${esc(student(x.studentId)?.name||x.studentName||x.studentId)}</td><td>${esc(x.type||'')}</td>${isV?`<td><span class="tag ${x.level==='Nghiêm trọng'?'bad':x.level==='Trung bình'?'warn':'good'}">${esc(x.level||'Chưa xác định')}</span></td>`:''}<td>${esc(x.note||'')}</td></tr>`).join('')||`<tr><td colspan="${isV?5:4}"><div class="empty">Chưa có dữ liệu.</div></td></tr>`}</tbody></table></div>`}
+function records(type,title,desc,action){
+  const isV=type==='violations';
+  const rows=(Array.isArray(D[type])?D[type]:[]).slice().reverse();
+  const unresolved=isV?rows.filter(x=>!student(x?.studentId)).length:0;
+  const sub=isV?desc+' · '+rows.length+' lượt ghi'+(unresolved?' · '+unresolved+' lượt chưa ghép học sinh':''):desc;
+  const body=rows.map(raw=>{
+    const x=raw&&typeof raw==='object'?raw:{};
+    const sid=clean(x.studentId);
+    const name=student(sid)?.name||clean(x.studentName)||sid||'Chưa ghép học sinh';
+    const rowId=isV?' data-record-id="'+esc(clean(x.id))+'"':'';
+    return `<tr${rowId}><td>${esc(fmtDate(x.date))}</td><td>${esc(name)}</td><td>${esc(x.type||'')}</td>${isV?`<td><span class="tag ${x.level==='Nghiêm trọng'?'bad':x.level==='Trung bình'?'warn':'good'}">${esc(x.level||'Chưa xác định')}</span></td>`:''}<td>${esc(x.note||'')}</td></tr>`;
+  }).join('');
+  return head(title,sub,`<button class="btn primary" data-action="${action}">+ Ghi mới</button>`)+`<div class="table-wrap"><table class="table"><thead><tr><th>Ngày</th><th>Học sinh</th><th>Nội dung cụ thể</th>${isV?'<th>Mức độ</th>':''}<th>Ghi chú</th></tr></thead><tbody>${body||`<tr><td colspan="${isV?5:4}"><div class="empty">Chưa có dữ liệu.</div></td></tr>`}</tbody></table></div>`;
+}
 function learning(){const k=params.stage||'GK1',rows=D.learning[k]||[];return head('Học tập','SMAS: GK1 · CK1 · GK2 · CK2',`<button class="btn primary" data-action="import-learning">Nhập SMAS (PDF/CSV/TSV)</button>`)+`<div class="actions" style="margin-bottom:12px">${['GK1','CK1','GK2','CK2'].map(x=>`<a class="btn ${x===k?'primary':''}" href="#learning?stage=${x}">${x}</a>`).join('')}</div><div class="notice">PDF SMAS: nhập 12 môn học và 15 tiêu chí phẩm chất/năng lực (T/H/C; T/Đ/CĐ). CSV/TSV: Họ tên | Môn | Kết quả; hoặc Họ tên | Nhóm | Nội dung | Kết quả. PDF được đối chiếu đúng họ tên trong danh sách lớp trước khi nhập.</div><div class="table-wrap" style="margin-top:12px"><table class="table"><thead><tr><th>Học sinh</th><th>Môn / tiêu chí</th><th>Kết quả</th><th>Ngày</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${esc(student(x.studentId)?.name||x.studentId)}</td><td>${esc(x.category==='PHAM_CHAT'?'Phẩm chất · '+(x.item||x.subject||''):x.category==='NANG_LUC'?'Năng lực · '+(x.item||x.subject||''):(x.subject||x.item||''))}</td><td>${esc(x.score!==undefined&&x.score!==null&&String(x.score)!==''?(x.result?String(x.result)+' · ':'')+'Điểm: '+String(x.score):(x.result||''))}</td><td>${esc(fmtDate(x.date||''))}</td></tr>`).join('')||'<tr><td colspan="4"><div class="empty">Chưa có dữ liệu.</div></td></tr>'}</tbody></table></div>`}
 function simple(type,title,label,action){const rows=D[type].slice().reverse();return head(title,`Tổng: ${rows.length}`,`<button class="btn primary" data-action="${action}">+ Thêm</button>`)+`<div class="table-wrap"><table class="table"><thead><tr><th>Ngày</th><th>Học sinh</th><th>${label}</th></tr></thead><tbody>${rows.map(x=>`<tr><td>${esc(fmtDate(x.date))}</td><td>${esc(student(x.studentId)?.name||x.studentId)}</td><td>${esc(x.content||'')}</td></tr>`).join('')||'<tr><td colspan="3"><div class="empty">Chưa có dữ liệu.</div></td></tr>'}</tbody></table></div>`}
 function links(){return head('Link học sinh','Mỗi học sinh một link cá nhân mở thẳng trang tổng hợp trong V2',`<button class="btn primary" data-action="generate-links">🔗 Tạo/đồng bộ 42 link</button>`)+`<style>.student-links-table{overflow-x:auto}.student-links-table .table{width:auto;min-width:600px}.student-links-table .table th,.student-links-table .table td{white-space:nowrap;vertical-align:middle;padding:7px 8px}.student-links-table .table th:nth-child(1),.student-links-table .table td:nth-child(1){width:48px}.student-links-table .table th:nth-child(2),.student-links-table .table td:nth-child(2){width:210px}.student-links-table .table th:nth-child(3),.student-links-table .table td:nth-child(3){width:160px}.student-links-table .table th:nth-child(4),.student-links-table .table td:nth-child(4){width:120px}.student-links-table .link-student-name{min-width:210px;white-space:nowrap}.student-links-table .link-actions{gap:4px}.student-links-table .link-url{max-width:150px}</style><div class="notice" style="margin-bottom:12px">Mỗi link mở <b>trực tiếp trang hồ sơ riêng của đúng học sinh</b>. Phụ huynh chỉ xem được dữ liệu được phép chia sẻ của học sinh đó và không có giao diện quản trị hay nút vào Trang chủ.</div><div class="table-wrap student-links-table"><table class="table"><thead><tr><th>STT</th><th>Học sinh</th><th>Link</th><th>Thao tác</th></tr></thead><tbody id="linkRows"></tbody></table></div>`}
