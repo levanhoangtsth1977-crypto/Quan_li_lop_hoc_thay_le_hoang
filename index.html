@@ -412,7 +412,7 @@ async function __lhPullRemoteViolations(){
   }catch(e){console.warn('[remote violations]',e?.message||e)}
   finally{__lhViolationPullInFlight=false}
 }
-const __lhInitialViolationPull=__lhPullRemoteViolations();
+const __lhInitialViolationPull=__lhInitialReconcile.then(()=>__lhPullRemoteViolations());
 void Promise.allSettled([__lhInitialReconcile,__lhInitialViolationPull]).then(()=>__lhFlushViolationOutbox());
 let route=(location.hash||'#home').slice(1).split('?')[0]||'home';let params={};
 const TITLES={home:'Trang chủ',students:'Học sinh',profiles:'Hồ sơ học sinh',profile:'Hồ sơ học sinh',attendance:'Điểm danh',violations:'Vi phạm',rewards:'Khen thưởng',learning:'Học tập',progress:'Tiến bộ',comments:'Nhận xét',links:'Link học sinh',millionaire:'Triệu Phú Học Đường',ai:'AI giáo viên',settings:'Cấu hình'};
