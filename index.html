@@ -393,10 +393,26 @@ async function __lhPullRemoteViolations(){
       if(route==='violations')render();
       toast('Đã đồng bộ '+(added+updated)+' bản ghi vi phạm từ dữ liệu dùng chung');
     }
+    // Đối chiếu ngược các bản ghi đã lưu cục bộ nhưng chưa có trên Sheets.
+    // Chỉ đẩy các bản ghi còn thiếu; giữ nguyên quy tắc chống trùng theo nội dung.
+    const remoteViolationIds=new Set(data.VI_PHAM.map(x=>clean(x?.id)).filter(Boolean));
+    const remoteViolationKeys=new Set(data.VI_PHAM.map(x=>{
+      const sid=clean(x?.studentId),name=clean(x?.studentName)||remoteNameById.get(sid)||'';
+      return __lhViolationKey(x,name);
+    }));
+    const unsyncedLocal=D.violations.filter(x=>{
+      const id=clean(x?.id);
+      if(id&&remoteViolationIds.has(id))return false;
+      return !remoteViolationKeys.has(__lhViolationKey(x));
+    });
+    if(unsyncedLocal.length){
+      try{await __lhSyncViolationOutbox(unsyncedLocal)}
+      catch(e){console.warn('[VI_PHAM local backfill]',e?.message||e)}
+    }
   }catch(e){console.warn('[remote violations]',e?.message||e)}
   finally{__lhViolationPullInFlight=false}
 }
-const __lhInitialViolationPull=__lhPullRemoteViolations();
+const __lhInitialViolationPull=__lhInitialReconcile.then(()=>__lhPullRemoteViolations());
 void Promise.allSettled([__lhInitialReconcile,__lhInitialViolationPull]).then(()=>__lhFlushViolationOutbox());
 let route=(location.hash||'#home').slice(1).split('?')[0]||'home';let params={};
 const TITLES={home:'Trang chủ',students:'Học sinh',profiles:'Hồ sơ học sinh',profile:'Hồ sơ học sinh',attendance:'Điểm danh',violations:'Vi phạm',rewards:'Khen thưởng',learning:'Học tập',progress:'Tiến bộ',comments:'Nhận xét',links:'Link học sinh',millionaire:'Triệu Phú Học Đường',ai:'AI giáo viên',settings:'Cấu hình'};
