@@ -60,7 +60,7 @@ const byStudentUniqueEvent = (list, sid, name, keys) => {
     }
     const stamp = Date.parse(row?.updatedAt || row?.createdAt || row?.date || '') || 0;
     const previous = byId.get(id);
-    if (!previous || stamp >= previous.stamp) byId.set(id, { row, stamp });
+    if (!previous || stamp > previous.stamp) byId.set(id, { row, stamp });
   }
 
   // Bước 2: khác ID nhưng cùng ngày + nội dung + mức độ + ghi chú
@@ -80,7 +80,7 @@ const byStudentUniqueEvent = (list, sid, name, keys) => {
     const signature = [date, type, level, note].join('|');
     const stamp = Date.parse(row?.updatedAt || row?.createdAt || '') || 0;
     const previous = byVisibleEvent.get(signature);
-    if (!previous || stamp >= previous.stamp) byVisibleEvent.set(signature, { row, stamp });
+    if (!previous || stamp > previous.stamp) byVisibleEvent.set(signature, { row, stamp });
   }
 
   return [...byVisibleEvent.values()].map(item => pick(item.row, keys))
