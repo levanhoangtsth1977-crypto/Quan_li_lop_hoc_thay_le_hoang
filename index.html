@@ -283,23 +283,28 @@ function __lhReadViolationOutbox(){
 function __lhWriteViolationOutbox(rows){
   try{localStorage.setItem(__LH_VIOLATION_OUTBOX_KEY,JSON.stringify(rows))}catch(e){console.warn('[VI_PHAM outbox storage]',e?.message||e)}
 }
-async function __lhSyncViolationOutbox(records){
-  const pending=new Map(__lhReadViolationOutbox().map(x=>[String(x.id),x]));
-  (Array.isArray(records)?records:[]).filter(x=>x&&x.id&&x.studentId).forEach(x=>pending.set(String(x.id),x));
-  __lhWriteViolationOutbox([...pending.values()]);
-  const errors=[];
-  for(const [id,record] of [...pending.entries()]){
-    try{
-      const result=await __lhSyncOne('VI_PHAM',record);
-      if(!result?.ok||!(result.saved===true||result.stored===true||result.success===true))throw Error(result?.error||'Google Sheets chưa xác nhận lưu.');
-      pending.delete(id);
-      __lhWriteViolationOutbox([...pending.values()]);
-    }catch(e){
-      errors.push((student(record.studentId)?.name||record.studentName||record.studentId)+': '+(e?.message||String(e)));
+let __lhViolationOutboxFlight=Promise.resolve();
+function __lhSyncViolationOutbox(records){
+  const task=__lhViolationOutboxFlight.then(async()=>{
+    const pending=new Map(__lhReadViolationOutbox().map(x=>[String(x.id),x]));
+    (Array.isArray(records)?records:[]).filter(x=>x&&x.id&&x.studentId).forEach(x=>pending.set(String(x.id),x));
+    __lhWriteViolationOutbox([...pending.values()]);
+    const errors=[];
+    for(const [id,record] of [...pending.entries()]){
+      try{
+        const result=await __lhSyncOne('VI_PHAM',record);
+        if(!result?.ok||!(result.saved===true||result.stored===true||result.success===true))throw Error(result?.error||'Google Sheets chưa xác nhận lưu.');
+        pending.delete(id);
+        __lhWriteViolationOutbox([...pending.values()]);
+      }catch(e){
+        errors.push((student(record.studentId)?.name||record.studentName||record.studentId)+': '+(e?.message||String(e)));
+      }
     }
-  }
-  if(errors.length)throw Error('Đã giữ '+pending.size+' bản ghi Vi phạm trong hàng đợi để tự đồng bộ lại. '+errors.slice(0,3).join(' | '));
-  return{ok:true,count:Array.isArray(records)?records.length:0,pending:pending.size};
+    if(errors.length)throw Error('Đã giữ '+pending.size+' bản ghi Vi phạm trong hàng đợi để tự đồng bộ lại. '+errors.slice(0,3).join(' | '));
+    return{ok:true,count:Array.isArray(records)?records.length:0,pending:pending.size};
+  });
+  __lhViolationOutboxFlight=task.catch(()=>{});
+  return task;
 }
 async function __lhFlushViolationOutbox(){
   const pending=__lhReadViolationOutbox();
@@ -710,9 +715,9 @@ function __lhRefreshViolationData(force=false){
   void __lhPullRemoteViolations().then(()=>__lhFlushViolationOutbox());
 }
 window.addEventListener('hashchange',()=>setTimeout(()=>__lhRefreshViolationData(),0));
-window.addEventListener('focus',()=>__lhRefreshViolationData(true));
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)__lhRefreshViolationData(true)});
-window.addEventListener('online',()=>__lhRefreshViolationData(true));
+window.addEventListener('focus',()=>{void __lhFlushViolationOutbox();__lhRefreshViolationData(true)});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){void __lhFlushViolationOutbox();__lhRefreshViolationData(true)}});
+window.addEventListener('online',()=>{void __lhFlushViolationOutbox();__lhRefreshViolationData(true)});
 setInterval(()=>{if(route==='violations'&&!document.hidden)__lhRefreshViolationData(true)},30000);
 $('hamb').addEventListener('click',()=>{$('sidebar').classList.toggle('open');$('overlay').classList.toggle('show')});
 $('overlay').addEventListener('click',closeMobile);
