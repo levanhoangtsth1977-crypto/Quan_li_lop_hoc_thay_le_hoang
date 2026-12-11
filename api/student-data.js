@@ -16,6 +16,29 @@ const byStudent = (list, sid, name, keys) => (Array.isArray(list) ? list : [])
   .filter(x => clean(x?.studentId) ? clean(x.studentId) === sid : clean(x?.studentName) === name)
   .map(x => pick(x, keys));
 
+// Trang hồ sơ công khai phải áp dụng cùng nguyên tắc định danh với menu quản trị:
+// chỉ gộp những dòng VI_PHAM có cùng ID; các sự kiện khác ID vẫn được giữ nguyên.
+const byStudentUniqueId = (list, sid, name, keys) => {
+  const matches = (Array.isArray(list) ? list : [])
+    .filter(x => clean(x?.studentId) ? clean(x.studentId) === sid : clean(x?.studentName) === name);
+  const unique = new Map();
+  const withoutId = [];
+  for (const row of matches) {
+    const id = clean(row?.id);
+    if (!id) {
+      // Dòng không có ID không được tự ý gộp theo nội dung.
+      withoutId.push(row);
+      continue;
+    }
+    const stamp = Date.parse(row?.updatedAt || row?.createdAt || row?.date || '') || 0;
+    const previous = unique.get(id);
+    // Nếu cùng ID có nhiều phiên bản, giữ bản cập nhật mới nhất.
+    if (!previous || stamp >= previous.stamp) unique.set(id, { row, stamp });
+  }
+  return [...unique.values()].map(item => pick(item.row, keys))
+    .concat(withoutId.map(row => pick(row, keys)));
+};
+
 const dedupeLearning = rows => {
   const latest = new Map();
   for (const row of rows) {
@@ -110,7 +133,7 @@ module.exports = async function handler(req, res) {
       ok: true,
       student: pick(student, ['id', 'name', 'gender', 'birthDate']),
       DIEM_DANH: byStudent(data.DIEM_DANH, sid, name, ['date', 'status', 'note']),
-      VI_PHAM: byStudent(data.VI_PHAM, sid, name, ['date', 'type', 'level', 'action', 'note', 'status']),
+      VI_PHAM: byStudentUniqueId(data.VI_PHAM, sid, name, ['date', 'type', 'level', 'action', 'note', 'status']),
       KHEN_THUONG: byStudent(data.KHEN_THUONG, sid, name, ['date', 'type', 'formType', 'note']),
       HOC_TAP: dedupeLearning(byStudent(data.HOC_TAP, sid, name, ['date', 'subject', 'result', 'score', 'level', 'note', 'stage', 'category', 'item', 'sourceType', 'sourceFile', 'updatedAt', 'createdAt', 'importedAt'])),
       TIEN_BO: byStudent(data.TIEN_BO, sid, name, ['date', 'category', 'level', 'score', 'result', 'note']),
