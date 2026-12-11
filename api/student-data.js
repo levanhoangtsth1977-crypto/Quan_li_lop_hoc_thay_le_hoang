@@ -23,9 +23,9 @@ const byStudent = (list, sid, name, keys) => (Array.isArray(list) ? list : [])
 const violationDateKey = value => {
   const raw = clean(value);
   if (!raw) return '';
-  let match = raw.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})$/);
+  let match = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
   if (match) return `${match[1]}-${String(match[2]).padStart(2, '0')}-${String(match[3]).padStart(2, '0')}`;
-  match = raw.match(/^(\\d{1,2})[\\/-](\\d{1,2})[\\/-](\\d{4})$/);
+  match = raw.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/);
   if (match) return `${match[3]}-${String(match[2]).padStart(2, '0')}-${String(match[1]).padStart(2, '0')}`;
   const parsed = new Date(raw);
   if (Number.isNaN(parsed.getTime())) return raw;
@@ -39,10 +39,10 @@ const violationDateKey = value => {
 
 const violationTextKey = value => clean(value)
   .normalize('NFD')
-  .replace(/[\\u0300-\\u036f]/g, '')
+  .replace(/[\u0300-\u036f]/g, '')
   .toLocaleLowerCase('vi')
   .replace(/đ/g, 'd')
-  .replace(/[^\\p{L}\\p{N}]+/gu, ' ')
+  .replace(/[^\p{L}\p{N}]+/gu, ' ')
   .trim();
 
 const byStudentUniqueEvent = (list, sid, name, keys) => {
