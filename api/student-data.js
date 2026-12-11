@@ -16,27 +16,75 @@ const byStudent = (list, sid, name, keys) => (Array.isArray(list) ? list : [])
   .filter(x => clean(x?.studentId) ? clean(x.studentId) === sid : clean(x?.studentName) === name)
   .map(x => pick(x, keys));
 
-// Trang hồ sơ công khai phải áp dụng cùng nguyên tắc định danh với menu quản trị:
-// chỉ gộp những dòng VI_PHAM có cùng ID; các sự kiện khác ID vẫn được giữ nguyên.
-const byStudentUniqueId = (list, sid, name, keys) => {
+// Dữ liệu trang link chỉ hiển thị ngày, lỗi, mức độ và ghi chú.
+// Một số lần đồng bộ cũ đã tạo ID khác nhau cho cùng một sự kiện; vì vậy cần
+// chống trùng theo nội dung hiển thị, nhưng chỉ trong phản hồi trang link.
+// Menu quản trị và Google Sheets vẫn giữ nguyên mọi ID và mọi dòng gốc.
+const violationDateKey = value => {
+  const raw = clean(value);
+  if (!raw) return '';
+  let match = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (match) return `${match[1]}-${String(match[2]).padStart(2, '0')}-${String(match[3]).padStart(2, '0')}`;
+  match = raw.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/);
+  if (match) return `${match[3]}-${String(match[2]).padStart(2, '0')}-${String(match[1]).padStart(2, '0')}`;
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric', month: '2-digit', day: '2-digit'
+  }).formatToParts(parsed);
+  const part = type => parts.find(item => item.type === type)?.value || '';
+  return `${part('year')}-${part('month')}-${part('day')}`;
+};
+
+const violationTextKey = value => clean(value)
+  .normalize('NFD')
+  .replace(/[\u0300-\u036f]/g, '')
+  .toLocaleLowerCase('vi')
+  .replace(/đ/g, 'd')
+  .replace(/[^\p{L}\p{N}]+/gu, ' ')
+  .trim();
+
+const byStudentUniqueEvent = (list, sid, name, keys) => {
   const matches = (Array.isArray(list) ? list : [])
     .filter(x => clean(x?.studentId) ? clean(x.studentId) === sid : clean(x?.studentName) === name);
-  const unique = new Map();
-  const withoutId = [];
+
+  // Bước 1: cùng ID chỉ giữ một phiên bản mới nhất.
+  const byId = new Map();
+  const noId = [];
   for (const row of matches) {
     const id = clean(row?.id);
     if (!id) {
-      // Dòng không có ID không được tự ý gộp theo nội dung.
-      withoutId.push(row);
+      noId.push(row);
       continue;
     }
     const stamp = Date.parse(row?.updatedAt || row?.createdAt || row?.date || '') || 0;
-    const previous = unique.get(id);
-    // Nếu cùng ID có nhiều phiên bản, giữ bản cập nhật mới nhất.
-    if (!previous || stamp >= previous.stamp) unique.set(id, { row, stamp });
+    const previous = byId.get(id);
+    if (!previous || stamp > previous.stamp) byId.set(id, { row, stamp });
   }
-  return [...unique.values()].map(item => pick(item.row, keys))
-    .concat(withoutId.map(row => pick(row, keys)));
+
+  // Bước 2: khác ID nhưng cùng ngày + nội dung + mức độ + ghi chú
+  // thì chỉ hiện một lần trong trang link. Không gộp khi khác ngày/lỗi/mức độ/ghi chú.
+  const candidates = [...byId.values()].map(item => item.row).concat(noId);
+  const byVisibleEvent = new Map();
+  const keepSeparately = [];
+  for (const row of candidates) {
+    const date = violationDateKey(row?.date);
+    const type = violationTextKey(row?.type || 'Ghi nhận');
+    if (!date || !type) {
+      keepSeparately.push(row);
+      continue;
+    }
+    const level = violationTextKey(row?.level || 'Chưa xác định');
+    const note = violationTextKey(row?.note || '');
+    const signature = [date, type, level, note].join('|');
+    const stamp = Date.parse(row?.updatedAt || row?.createdAt || '') || 0;
+    const previous = byVisibleEvent.get(signature);
+    if (!previous || stamp > previous.stamp) byVisibleEvent.set(signature, { row, stamp });
+  }
+
+  return [...byVisibleEvent.values()].map(item => pick(item.row, keys))
+    .concat(keepSeparately.map(row => pick(row, keys)));
 };
 
 const dedupeLearning = rows => {
@@ -133,7 +181,7 @@ module.exports = async function handler(req, res) {
       ok: true,
       student: pick(student, ['id', 'name', 'gender', 'birthDate']),
       DIEM_DANH: byStudent(data.DIEM_DANH, sid, name, ['date', 'status', 'note']),
-      VI_PHAM: byStudentUniqueId(data.VI_PHAM, sid, name, ['date', 'type', 'level', 'action', 'note', 'status']),
+      VI_PHAM: byStudentUniqueEvent(data.VI_PHAM, sid, name, ['date', 'type', 'level', 'action', 'note', 'status']),
       KHEN_THUONG: byStudent(data.KHEN_THUONG, sid, name, ['date', 'type', 'formType', 'note']),
       HOC_TAP: dedupeLearning(byStudent(data.HOC_TAP, sid, name, ['date', 'subject', 'result', 'score', 'level', 'note', 'stage', 'category', 'item', 'sourceType', 'sourceFile', 'updatedAt', 'createdAt', 'importedAt'])),
       TIEN_BO: byStudent(data.TIEN_BO, sid, name, ['date', 'category', 'level', 'score', 'result', 'note']),
