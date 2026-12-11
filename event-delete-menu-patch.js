@@ -41,7 +41,27 @@ function toast(msg,type){if(typeof window.showToast==='function')window.showToas
 function studentName(data,record){const explicit=S(record?.studentName);if(explicit)return explicit;const sid=S(record?.studentId);const s=Array.isArray(data?.students)?data.students.find(x=>S(x?.id)===sid):null;return S(s?.name||record?.name)}
 function rowHints(tr){const cells=[...tr.querySelectorAll(':scope > td')].map(td=>S(td.textContent).replace(/🗑️\s*Xóa|⏳\s*Đang xóa\.\.\./g,'').trim());return{date:cells[0]||'',student:cells[1]||'',type:cells[2]||'',level:cells[3]||'',action:cells[4]||'',status:cells[5]||'',form:cells[3]||'',note:cells[cells.length>6?6:4]||''}}
 function scoreRecord(kind,record,h,data){if(!record||!h)return 0;let score=0;const rn=N(studentName(data,record));if(h.student&&rn===N(h.student))score+=12;if(h.date&&sameDate(record.date,h.date))score+=10;if(h.type&&sameValue(record.type,h.type))score+=7;if(kind==='violation'){if(h.level&&sameValue(record.level,h.level))score+=3;if(h.action&&sameValue(record.action,h.action))score+=2;if(h.status&&sameValue(record.status,h.status))score+=2}else{if(h.form&&sameValue(record.formType,h.form))score+=3;if(h.note&&N(record.note)===N(h.note))score+=3}return score}
-function pickLocalRecord(kind,list,tr,index,data){if(!Array.isArray(list)||!list.length)return null;const h=rowHints(tr);let best=null,bestScore=-1,bestIndex=-1;list.forEach((r,i)=>{const sc=scoreRecord(kind,r,h,data);if(sc>bestScore){best=r;bestScore=sc;bestIndex=i}});const reverse=list[list.length-1-index];if(best&&bestScore>=17)return{record:best,index:bestIndex};if(reverse)return{record:reverse,index:list.length-1-index};if(best)return{record:best,index:bestIndex};return null}
+function pickLocalRecord(kind,list,tr,index,data){
+ if(!Array.isArray(list)||!list.length)return null;
+ // Riêng menu Vi phạm: dòng hiển thị mang chính ID của bản ghi.
+ // Không dùng chấm điểm nội dung vì hai lượt hợp lệ có thể giống hệt nhau.
+ if(kind==='violations'){
+   const rowId=S(tr?.dataset?.recordId);
+   if(rowId){
+     const exactIndex=list.findIndex(r=>S(r?.id)===rowId);
+     if(exactIndex>=0)return{record:list[exactIndex],index:exactIndex};
+   }
+   const reverseIndex=list.length-1-index;
+   return reverseIndex>=0&&reverseIndex<list.length?{record:list[reverseIndex],index:reverseIndex}:null;
+ }
+ const h=rowHints(tr);let best=null,bestScore=-1,bestIndex=-1;
+ list.forEach((r,i)=>{const sc=scoreRecord(kind,r,h,data);if(sc>bestScore){best=r;bestScore=sc;bestIndex=i}});
+ const reverse=list[list.length-1-index];
+ if(best&&bestScore>=17)return{record:best,index:bestIndex};
+ if(reverse)return{record:reverse,index:list.length-1-index};
+ if(best)return{record:best,index:bestIndex};
+ return null;
+}
 function realRows(tbody){return[...tbody.querySelectorAll(':scope > tr')].filter(tr=>!tr.querySelector('.empty')&&tr.children.length>1)}
 function addDeleteColumn(){const kind=route(),cfg=CONFIG[kind];if(!cfg)return;const table=$('.content .table');if(!table)return;const thead=table.tHead,tbody=table.tBodies?.[0];if(!thead||!tbody)return;const hr=thead.rows?.[0];if(!hr)return;if(!hr.querySelector('[data-lh-menu-delete-head]')){const th=document.createElement('th');th.dataset.lhMenuDeleteHead='1';th.textContent='Thao tác';hr.appendChild(th)}const rows=realRows(tbody),data=readData(),list=Array.isArray(data?.[cfg.field])?data[cfg.field]:[];rows.forEach((tr,i)=>{if(tr.querySelector('[data-lh-menu-delete]'))return;const picked=pickLocalRecord(kind,list,tr,i,data),td=document.createElement('td'),b=document.createElement('button');td.dataset.lhMenuDeleteCell='1';b.type='button';b.className='mini';b.dataset.lhMenuDelete='1';b.dataset.lhMenuIndex=String(i);if(picked?.record?.id)b.dataset.lhMenuId=S(picked.record.id);b.dataset.lhMenuKind=kind;b.title='Xóa bản ghi này';b.textContent='🗑️ Xóa';td.appendChild(b);tr.appendChild(td)})}
 function jsonp(params){return new Promise((resolve,reject)=>{const cb='LHDEL3_'+Date.now()+'_'+Math.random().toString(36).slice(2),script=document.createElement('script');let done=false;const finish=(err,data)=>{if(done)return;done=true;clearTimeout(timer);try{delete window[cb]}catch(_){}script.remove();err?reject(err):resolve(data)};window[cb]=data=>finish(null,data);script.onerror=()=>finish(Error('Google Apps Script không phản hồi'));const timer=setTimeout(()=>finish(Error('Google Apps Script hết thời gian phản hồi')),20000);const q=new URLSearchParams({...params,callback:cb,_:String(Date.now())});script.src=GAS+'?'+q.toString();document.head.appendChild(script)})}
