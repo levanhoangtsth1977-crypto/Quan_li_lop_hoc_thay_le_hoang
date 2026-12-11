@@ -216,8 +216,19 @@ async function __lhSyncOne(sheet,rec){
   if(!remote?.id)throw Error('Không ghép được học sinh với Google Sheets: '+local.name);
   const record={...rec,studentId:String(remote.id),studentName:String(remote.name||local.name)};
 
-  // VI_PHAM dùng ID ổn định; Apps Script upsert theo ID nên retry không tạo bản ghi trùng.
-  // Không so khớp theo nội dung, vì cùng một loại vi phạm có thể xảy ra nhiều lần trong ngày.
+  // Chống ghi trùng theo tiêu chí đang dùng của menu Vi phạm.
+  if(sheet==='VI_PHAM'){
+    try{
+      const rr=await fetch('/api/google?action=get_all&_='+Date.now(),{cache:'no-store',credentials:'same-origin'});
+      const data=await rr.json().catch(()=>null);
+      if(rr.ok&&data?.ok&&Array.isArray(data.VI_PHAM)){
+        const duplicate=data.VI_PHAM.some(x=>__lhViolationKey(x, remote.name||local.name)===__lhViolationKey(record, remote.name||local.name));
+        if(duplicate) return {ok:true,skipped:true,duplicate:true};
+      }
+    }catch(e){
+      // Nếu kiểm tra từ xa thất bại, vẫn tiếp tục lưu; nếu lỗi, hàng đợi giữ lại để retry.
+    }
+  }
 
   const qs=new URLSearchParams({action:'save_event',payload:JSON.stringify({sheet,record}),tab:sheet,sheet,record:JSON.stringify(record),_:String(Date.now())});
   const r=await fetch('/api/google?'+qs.toString(),{cache:'no-store',credentials:'same-origin'});
@@ -293,7 +304,7 @@ function __lhSyncViolationOutbox(records){
     for(const [id,record] of [...pending.entries()]){
       try{
         const result=await __lhSyncOne('VI_PHAM',record);
-        if(!result?.ok||!(result.saved===true||result.stored===true||result.success===true))throw Error(result?.error||'Google Sheets chưa xác nhận lưu.');
+        if(!result?.ok||!(result.saved===true||result.stored===true||result.success===true||result.skipped===true))throw Error(result?.error||'Google Sheets chưa xác nhận lưu.');
         pending.delete(id);
         __lhWriteViolationOutbox([...pending.values()]);
       }catch(e){
